@@ -2,7 +2,7 @@ use crate::field::{Dims, DisplayField};
 use anyhow::{bail, Context, Result};
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 const MAGIC: &[u8; 4] = b"GLXY";
@@ -14,6 +14,7 @@ const MAX_TITLE_BYTES: usize = 4_096;
 const MAX_COMPRESSED_CHUNK: usize = 256 * 1024 * 1024;
 const MAX_FRAMES: u32 = 10_000_000;
 const ZSTD_LEVEL: i32 = 3;
+const FRAME_COUNT_OFFSET: u64 = 18;
 
 #[derive(Clone, Debug)]
 pub struct ClipMeta {
@@ -112,7 +113,7 @@ pub struct ClipWriter {
     writer: BufWriter<File>,
     path: PathBuf,
     dims: Dims,
-    frame_count: u32,
+    max_frames: u32,
     chunk_frames: u32,
     frames_written: u32,
     chunks_written: u32,
@@ -121,19 +122,13 @@ pub struct ClipWriter {
 }
 
 impl ClipWriter {
-    pub fn create(
-        path: &Path,
-        dims: Dims,
-        fps: u32,
-        frame_count: u32,
-        title: &str,
-    ) -> Result<Self> {
-        let chunk_frames = DEFAULT_CHUNK_FRAMES.min(frame_count).max(1);
+    pub fn create(path: &Path, dims: Dims, fps: u32, max_frames: u32, title: &str) -> Result<Self> {
+        let chunk_frames = DEFAULT_CHUNK_FRAMES.min(max_frames).max(1);
         let base = validate_header_fields(
             dims.width as u32,
             dims.height as u32,
             fps,
-            frame_count,
+            max_frames,
             chunk_frames,
         )?;
         let title_bytes = title.as_bytes();
@@ -150,7 +145,7 @@ impl ClipWriter {
         write_u32(&mut writer, base.width as u32)?;
         write_u32(&mut writer, base.height as u32)?;
         write_u32(&mut writer, fps)?;
-        write_u32(&mut writer, frame_count)?;
+        write_u32(&mut writer, max_frames)?;
         write_u32(&mut writer, base.chunk_frames)?;
         write_u16(&mut writer, title_bytes.len() as u16)?;
         writer.write_all(title_bytes)?;
@@ -163,7 +158,7 @@ impl ClipWriter {
             writer,
             path: path.to_path_buf(),
             dims,
-            frame_count,
+            max_frames,
             chunk_frames: base.chunk_frames,
             frames_written: 0,
             chunks_written: 0,
@@ -173,11 +168,11 @@ impl ClipWriter {
     }
 
     pub fn write_frame(&mut self, field: &DisplayField) -> Result<()> {
-        if self.frames_written >= self.frame_count {
+        if self.frames_written >= self.max_frames {
             bail!(
                 "clip '{}' already has all {} frames",
                 self.path.display(),
-                self.frame_count
+                self.max_frames
             );
         }
         if field.width != self.dims.width || field.height != self.dims.height || !field.is_valid() {
@@ -226,15 +221,18 @@ impl ClipWriter {
 
     pub fn finish(mut self) -> Result<()> {
         self.flush_chunk()?;
-        if self.frames_written != self.frame_count {
+        if self.frames_written == 0 {
+            bail!("clip '{}' has no frames", self.path.display());
+        }
+        if self.frames_written > self.max_frames {
             bail!(
-                "wrote {} frames to '{}' but promised {}",
+                "wrote {} frames to '{}' but promised at most {}",
                 self.frames_written,
                 self.path.display(),
-                self.frame_count
+                self.max_frames
             );
         }
-        let expected_chunks = self.frame_count.div_ceil(self.chunk_frames);
+        let expected_chunks = self.frames_written.div_ceil(self.chunk_frames);
         if self.chunks_written != expected_chunks {
             bail!(
                 "wrote {} chunks to '{}' but expected {}",
@@ -244,6 +242,13 @@ impl ClipWriter {
             );
         }
         self.writer.flush().context("failed to flush clip")?;
+        self.writer
+            .seek(SeekFrom::Start(FRAME_COUNT_OFFSET))
+            .context("failed to seek to clip frame count")?;
+        write_u32(&mut self.writer, self.frames_written)?;
+        self.writer
+            .flush()
+            .context("failed to finalize clip header")?;
         Ok(())
     }
 }
@@ -466,6 +471,33 @@ mod tests {
             let got = reader.next_frame().unwrap().unwrap();
             assert_eq!(got.width, expected.width);
             assert_eq!(got.height, expected.height);
+            assert_eq!(got.density, expected.density);
+            assert_eq!(got.tint, expected.tint);
+        }
+        assert!(reader.next_frame().unwrap().is_none());
+    }
+
+    #[test]
+    fn clip_can_finish_with_fewer_frames_than_requested() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("short.glx");
+        let dims = Dims {
+            width: 32,
+            height: 24,
+        };
+        let frames: Vec<DisplayField> = (0..3).map(|i| test_field(32, 24, i + 11)).collect();
+
+        let mut writer = ClipWriter::create(&path, dims, 24, 10, "early finish").unwrap();
+        for frame in &frames {
+            writer.write_frame(frame).unwrap();
+        }
+        writer.finish().unwrap();
+
+        let mut reader = ClipReader::open(&path).unwrap();
+        assert_eq!(reader.meta().frame_count, 3);
+        assert_eq!(reader.meta().duration_seconds(), 3.0 / 24.0);
+        for expected in &frames {
+            let got = reader.next_frame().unwrap().unwrap();
             assert_eq!(got.density, expected.density);
             assert_eq!(got.tint, expected.tint);
         }

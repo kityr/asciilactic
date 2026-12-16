@@ -1,7 +1,7 @@
 use crate::codec::ClipReader;
 use crate::field::{Dims, DisplayField, Projector};
 use crate::galaxy::{build_particles, PresetName, SceneSpec};
-use crate::sim::NBody;
+use crate::sim::{NBody, Particle, Species};
 use crate::vec::Vec2;
 use anyhow::{bail, Context, Result};
 use rand::seq::SliceRandom;
@@ -9,6 +9,9 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+/// Estimated Braille dots below which a scene counts as faded out.
+pub const DEFAULT_FADE_DOTS: f32 = 12.0;
 
 pub trait FrameSource {
     fn next_frame(&mut self) -> Result<Option<DisplayField>>;
@@ -19,10 +22,90 @@ pub trait FrameSource {
     fn status(&self) -> String;
 }
 
+fn group_index(species: Species) -> usize {
+    match species {
+        Species::StarA | Species::HaloA => 0,
+        Species::StarB | Species::HaloB => 1,
+    }
+}
+
+fn group_center(particles: &[Particle], group: usize) -> Vec2 {
+    let mut mass = 0.0f32;
+    let mut moment = Vec2::ZERO;
+    for p in particles {
+        if group_index(p.species) == group {
+            mass += p.mass;
+            moment += p.pos * p.mass;
+        }
+    }
+    if mass > 0.0 {
+        moment * (1.0 / mass)
+    } else {
+        Vec2::ZERO
+    }
+}
+
+fn rotate(v: Vec2, angle: f32) -> Vec2 {
+    let (s, c) = angle.sin_cos();
+    Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c)
+}
+
+struct KinematicScene {
+    base: Vec<Particle>,
+    current: Vec<Particle>,
+    centers: [Vec2; 2],
+    spins: [f32; 2],
+    orbit_omega: f32,
+    pattern_speed: f32,
+    time: f32,
+}
+
+impl KinematicScene {
+    fn new(spec: &SceneSpec, particles: Vec<Particle>) -> Self {
+        let centers = [group_center(&particles, 0), group_center(&particles, 1)];
+        let orbit_omega = if spec.mass_ratio > 0.0 && spec.separation > 0.0 {
+            let r = Vec2::new(spec.separation, spec.impact);
+            let v = Vec2::new(-spec.v_radial, -spec.v_tangent);
+            (r.x * v.y - r.y * v.x) / (r.x * r.x + r.y * r.y)
+        } else {
+            0.0
+        };
+        Self {
+            current: particles.clone(),
+            base: particles,
+            centers,
+            spins: [spec.spin_a, spec.spin_b],
+            orbit_omega,
+            pattern_speed: spec.pattern_speed,
+            time: 0.0,
+        }
+    }
+
+    fn advance(&mut self, dt: f32) {
+        self.time += dt;
+        let orbit_angle = self.orbit_omega * self.time;
+        let angles = [
+            self.spins[0] * self.pattern_speed * self.time,
+            self.spins[1] * self.pattern_speed * self.time,
+        ];
+        for (base, current) in self.base.iter().zip(self.current.iter_mut()) {
+            let group = group_index(base.species);
+            let local = rotate(base.pos - self.centers[group], angles[group]);
+            let center = rotate(self.centers[group], orbit_angle);
+            current.pos = center + local;
+        }
+    }
+}
+
+enum SceneBackend {
+    NBody(NBody),
+    Kinematic(KinematicScene),
+}
+
 pub struct LiveScene {
     pub preset: PresetName,
     pub spec: SceneSpec,
-    pub body: NBody,
+    backend: SceneBackend,
     projector: Projector,
     frames_emitted: u64,
     pub title: String,
@@ -31,19 +114,28 @@ pub struct LiveScene {
 impl LiveScene {
     pub fn new(spec: SceneSpec, dims: Dims) -> Result<Self> {
         let particles = build_particles(&spec)?;
+        let rotating = spec.preset.is_rotating();
         let title = format!(
-            "{} | seed {} | {} particles",
+            "{} | seed {} | {} particles{}",
             spec.preset.name(),
             spec.seed,
-            particles.len()
+            particles.len(),
+            if rotating { " | rotating" } else { "" }
         );
-        let body = NBody::new(particles, spec.softening, spec.theta);
         let mut projector = Projector::new(dims, Vec2::ZERO, spec.view_half_height);
-        projector.calibrate(&body.particles);
+        let backend = if rotating {
+            let scene = KinematicScene::new(&spec, particles);
+            projector.calibrate(&scene.current);
+            SceneBackend::Kinematic(scene)
+        } else {
+            let body = NBody::new(particles, spec.softening, spec.theta);
+            projector.calibrate(&body.particles);
+            SceneBackend::NBody(body)
+        };
         Ok(Self {
             preset: spec.preset,
             spec,
-            body,
+            backend,
             projector,
             frames_emitted: 0,
             title,
@@ -51,9 +143,25 @@ impl LiveScene {
     }
 
     pub fn next_frame(&mut self) -> DisplayField {
-        self.body.advance(self.spec.steps_per_frame, self.spec.dt);
-        self.frames_emitted += 1;
-        self.projector.render(&self.body.particles)
+        let Self {
+            backend,
+            projector,
+            spec,
+            frames_emitted,
+            ..
+        } = self;
+        let frame = match backend {
+            SceneBackend::NBody(body) => {
+                body.advance(spec.steps_per_frame, spec.dt);
+                projector.render(&body.particles)
+            }
+            SceneBackend::Kinematic(scene) => {
+                scene.advance(spec.dt * spec.steps_per_frame as f32);
+                projector.render(&scene.current)
+            }
+        };
+        *frames_emitted += 1;
+        frame
     }
 
     pub fn frames_emitted(&self) -> u64 {
@@ -61,7 +169,10 @@ impl LiveScene {
     }
 
     pub fn particle_count(&self) -> usize {
-        self.body.particles.len()
+        match &self.backend {
+            SceneBackend::NBody(body) => body.particles.len(),
+            SceneBackend::Kinematic(scene) => scene.current.len(),
+        }
     }
 }
 
@@ -97,6 +208,7 @@ pub struct LiveSource {
     fps: u32,
     scene_frames: Option<u64>,
     frames_in_scene: u64,
+    fade_dots: f32,
     scene: LiveScene,
 }
 
@@ -136,6 +248,7 @@ impl LiveSource {
             fps,
             scene_frames,
             frames_in_scene: 0,
+            fade_dots: DEFAULT_FADE_DOTS,
             scene,
         })
     }
@@ -167,6 +280,20 @@ impl FrameSource for LiveSource {
         }
         let frame = self.scene.next_frame();
         self.frames_in_scene += 1;
+
+        // Once a scene has mostly left the view, rotate to the next preset
+        // instead of leaving a nearly empty starfield on screen.
+        let warmup = (self.fps as u64).max(1);
+        if !self.scene.preset.is_rotating()
+            && self.scene.frames_emitted() >= warmup
+            && frame.dot_estimate() < self.fade_dots
+        {
+            self.advance_scene()?;
+            let next = self.scene.next_frame();
+            self.frames_in_scene = 1;
+            return Ok(Some(next));
+        }
+
         Ok(Some(frame))
     }
 
@@ -403,6 +530,49 @@ mod tests {
         assert!(a.is_valid() && b.is_valid());
         assert_ne!(a.density, b.density);
         assert!(source.status().contains("major-merger"));
+    }
+
+    #[test]
+    fn rotating_preset_moves_without_running_gravity() {
+        let mut spec = PresetName::GrandDesign.scene_spec(3);
+        spec.stars = 500;
+        spec.halos = 700;
+        let mut scene = LiveScene::new(
+            spec,
+            Dims {
+                width: 96,
+                height: 54,
+            },
+        )
+        .unwrap();
+        let a = scene.next_frame();
+        let b = scene.next_frame();
+        assert!(scene.title.contains("rotating"));
+        assert_ne!(a.density, b.density);
+        assert!(a.dot_estimate() > DEFAULT_FADE_DOTS);
+        assert_eq!(scene.particle_count(), 1200);
+    }
+
+    #[test]
+    fn live_source_rotates_scene_when_it_fades() {
+        let mut source = LiveSource::new(
+            vec![PresetName::MajorMerger, PresetName::Flyby],
+            1,
+            Some(80),
+            Some(120),
+            Some(1),
+            Dims {
+                width: 64,
+                height: 36,
+            },
+            1,
+            None,
+        )
+        .unwrap();
+        source.fade_dots = f32::INFINITY;
+        assert!(source.status().contains("major-merger"));
+        let _ = source.next_frame().unwrap().unwrap();
+        assert!(source.status().contains("flyby"));
     }
 
     #[test]

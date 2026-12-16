@@ -1,6 +1,6 @@
 # asciilactic
 
-A full-screen terminal screensaver that simulates two galaxies colliding, evolving, and merging, drawn with Braille dots, block characters, or ASCII. It can run the N-body simulation live or play back a clip that was simulated and recorded earlier.
+A full-screen terminal screensaver for galaxies: watch two galaxies collide, evolve, and merge, or watch grand-design, regular, barred, and satellite spirals rotate. Drawn with Braille dots, block characters, or ASCII, it can run live or play back a clip that was simulated and recorded earlier.
 
 ```text
 asciilactic live
@@ -9,7 +9,9 @@ asciilactic live
 ## Features
 
 - 2D self-gravitating N-body simulation: stars plus dark-matter halos, Barnes–Hut gravity, softened forces, and a kick-drift-kick leapfrog integrator.
-- Four seeded presets: major merger, flyby, minor accretion, and head-on collision.
+- Eight seeded presets: four collisions/encounters plus grand-design, regular, barred, and satellite spiral galaxies.
+- Automatic fade-out handling: live scenes rotate out and recordings can end early instead of lingering on an empty starfield.
+- Recording controls for slow motion (`--slow`) and longer, smoother evolution.
 - Live mode and prerecorded `.glx` clips share the same renderer.
 - Glyph styles: Braille dots, quadrant blocks, shade blocks, vertical bars, ASCII, and custom symbol ramps.
 - Themes and color-depth fallbacks, including monochrome and `NO_COLOR`.
@@ -41,6 +43,7 @@ asciilactic screensaver [OPTIONS] [CLIP]...
 
 ```sh
 asciilactic live --preset flyby --seed 7
+asciilactic live --preset barred-spiral --glyphs braille
 asciilactic live --preset major-merger --stars 4000 --halo 6000
 asciilactic live --glyphs braille --theme aurora --color truecolor --fps 30
 ```
@@ -49,7 +52,7 @@ Useful live options:
 
 | Option | Meaning |
 |---|---|
-| `--preset NAME` | `major-merger`, `flyby`, `minor-accretion`, `head-on` |
+| `--preset NAME` | `major-merger`, `flyby`, `minor-accretion`, `head-on`, `grand-design`, `spiral`, `barred-spiral`, `satellite` |
 | `--seed N` | Initial-condition seed |
 | `--stars N` | Total star particles (default 6,000 for every preset) |
 | `--halo N` | Total dark-matter particles (default 8,000) |
@@ -60,6 +63,23 @@ Useful live options:
 
 If a machine cannot compute a new frame within the frame interval, simulated time simply advances more slowly. There is no catch-up loop and no dropped physics steps.
 
+When a live collision scene has mostly left the view, it automatically rotates to the next preset instead of sitting on an almost empty field. The cutoff is about 12 estimated visible Braille dots after at least one second of the scene.
+
+### Presets
+
+| Preset | Behavior |
+|---|---|
+| `major-merger` | Equal-mass spirals falling together into a merger remnant (N-body) |
+| `flyby` | Fast, wide encounter pulling out long tidal tails (N-body) |
+| `minor-accretion` | A smaller companion is shredded and swallowed (N-body) |
+| `head-on` | A nearly radial collision that rings and merges (N-body) |
+| `grand-design` | One isolated galaxy with strong, open two-armed spirals |
+| `spiral` | One isolated, gently wound two-armed spiral |
+| `barred-spiral` | One isolated spiral with a bright central bar |
+| `satellite` | A large spiral with a small companion in a wide orbit |
+
+The four rotating presets use the same generated galaxy distributions but advance them as a rigid pattern rotation (with the satellite orbiting its primary) rather than N-body gravity. This keeps grand-design arms and bars crisp indefinitely; the collision presets use full self-gravitating evolution.
+
 ### Record
 
 Recording runs the same simulation offline, with more particles by default, and writes frames to a clip:
@@ -67,9 +87,17 @@ Recording runs the same simulation offline, with more particles by default, and 
 ```sh
 asciilactic record --preset major-merger --seed 42 --seconds 30 -o merger.glx
 asciilactic record --preset flyby --seconds 20 --stars 12000 --halo 14000 -o flyby.glx
+
+# Slower, smoother, longer-feeling evolution
+asciilactic record --preset major-merger --seconds 90 --fps 30 --slow 3 -o merger90.glx
+asciilactic record --preset barred-spiral --seconds 60 --slow 2 -o barred.glx
 ```
 
-Defaults: 30 seconds at 24 fps, `256x144` field, 18,000 star particles and 16,000 dark-matter particles (3× and 2× the live counts). Override with `--stars`, `--halo`, `--steps-per-frame`, `--field`, and `--fps`.
+Defaults: 30 seconds at 24 fps, `256x144` field, 18,000 star particles and 16,000 dark-matter particles (3× and 2× the live counts), `--slow 1`, and `--stop-dots 12`. Override with `--stars`, `--halo`, `--steps-per-frame`, `--field`, `--fps`, `--slow`, and `--stop-dots`.
+
+- `--slow FACTOR` (1.0–16.0) divides the physics timestep while leaving the output frame rate alone. A larger value means slower motion and finer time resolution; for rotating presets it slows the pattern rotation and satellite orbit. Combine it with a longer `--seconds` to prolong the interesting part of a scene.
+- `--stop-dots N` ends a recording early once the estimated number of visible Braille dots on a 120×40-cell terminal drops below `N`, after at least one second has been recorded. The default `12` stops before the screen is effectively empty and trims dead space from long flybys or out-of-frame scenes. Set it to `0` to always record the full requested length. Rotating presets never fade and are not auto-stopped.
+- When a clip ends early, its header records the actual frame count and duration.
 
 A clip stores the display-density fields, not a terminal recording. Playback can therefore change glyph style, theme, color depth, and terminal size without re-simulating anything.
 
@@ -150,14 +178,16 @@ Themes: `aurora` (cool galaxy A through white to warm galaxy B), `phosphor`, `am
 
 Color modes: `auto`, `truecolor`, `256`, `16`, `mono`.
 
-`auto` uses truecolor when `COLORTERM` advertises it, 256-color for `*256color` terminals, 16-color otherwise, and no color under `NO_COLOR`. The field's tint channel records which galaxy a star came from, so the two galaxies start in different colors and blend where they mix.
+`auto` uses truecolor when `COLORTERM` advertises it, 256-color for `*256color` terminals, 16-color otherwise, and no color under `NO_COLOR`. The field's tint channel carries a per-star palette coordinate: galaxy origin blended with a warmer inner-core tint, so the two galaxies start in different colors, cores brighten toward white, and colors blend where the galaxies mix.
 
 ## Simulation notes
 
 - Particles are 2D and collisionless. Star particles are rendered; dark-matter particles only contribute gravity.
-- The initial disc radius is sampled from a truncated exponential surface-density profile, with a two-armed logarithmic spiral perturbation, and azimuthal velocities come from the enclosed mass of the disc and halo. The models are approximate, not research-grade.
-- Gravity uses a Barnes–Hut quadtree with softening and a fixed global timestep. A preset's default step count and rendering pacing determine how fast simulated time advances per wall-clock second.
-- The default major merger reaches its first close passage after a few seconds and is visibly merged within roughly 10–20 seconds at 24 fps. Clip length and preset determine how much later evolution is shown.
+- The initial disc radius is sampled from a truncated exponential surface-density profile. Spiral arms are generated by a logarithmic perturbation with a configurable arm count, and barred presets add an elongated central density perturbation. Azimuthal velocities come from the enclosed mass of the disc and halo. The models are approximate, not research-grade.
+- Collision presets use a Barnes–Hut quadtree with softening and a fixed global timestep. A preset's default step count and rendering pacing determine how fast simulated time advances per wall-clock second.
+- Rotating presets replay their initial distributions as a rigid pattern rotation, with the satellite system's two centres orbiting each other. They are visual pattern scenes rather than N-body evolution, which is why their arms and bars persist for arbitrary recording lengths.
+- The fade signal used by auto-stop and live rotation is the mean display-linear density multiplied by a reference Braille dot grid (120×40 cells). Since dithering lights a sub-cell with probability roughly proportional to density, this approximates the number of visible Braille dots without depending on the terminal size or field resolution.
+- The default major merger reaches its first close passage after a few seconds and is visibly merged within roughly 10–20 seconds at 24 fps. `--slow` and a longer `--seconds` stretch that evolution over more output frames; clip length and preset determine how much later evolution is shown.
 - There is no gas hydrodynamics, star formation, three-dimensional projection, or relativistic physics.
 
 ## Field and clip format
@@ -180,4 +210,4 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Tests cover the quadtree versus direct forces, leapfrog energy and momentum conservation, orbit stability, preset initial conditions, field projection and tint, glyph layouts, palettes, and clip round-trips and corruption handling.
+Tests cover the quadtree versus direct forces, leapfrog energy and momentum conservation, orbit stability, all preset initial conditions, rotating scenes, fade-based scene rotation, field projection and tint, the fade estimate, glyph layouts, palettes, and clip round-trips, early finishing, and corruption handling.

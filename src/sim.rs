@@ -30,6 +30,8 @@ pub struct Particle {
     pub vel: Vec2,
     pub mass: f32,
     pub species: Species,
+    /// Renderer palette coordinate, typically a galaxy origin with a radial core gradient.
+    pub tint: f32,
 }
 
 const NONE: u32 = u32::MAX;
@@ -427,6 +429,7 @@ mod tests {
                 } else {
                     Species::HaloA
                 },
+                tint: if i % 2 == 0 { 0.0 } else { 0.5 },
             })
             .collect()
     }
@@ -518,12 +521,14 @@ mod tests {
                 vel: Vec2::new(0.0, v),
                 mass: m,
                 species: Species::StarA,
+                tint: 0.0,
             },
             Particle {
                 pos: Vec2::new(0.5, 0.0),
                 vel: Vec2::new(0.0, -v),
                 mass: m,
                 species: Species::StarB,
+                tint: 1.0,
             },
         ];
         let mut body = NBody::new(particles, eps, 0.0);

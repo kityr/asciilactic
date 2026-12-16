@@ -78,6 +78,19 @@ impl DisplayField {
         let n = self.cell_count();
         self.width > 0 && self.height > 0 && self.density.len() == n && self.tint.len() == n
     }
+
+    /// Expected number of lit Braille dots on a 120x40-cell terminal.
+    ///
+    /// The renderer lights a sub-cell with probability roughly equal to its
+    /// displayed density, so mean density times the reference dot grid gives a
+    /// stable measure of how much is still visible on screen.
+    pub fn dot_estimate(&self) -> f32 {
+        if !self.is_valid() {
+            return 0.0;
+        }
+        let sum: f64 = self.density.iter().map(|d| *d as f64 / 65535.0).sum();
+        (sum / self.cell_count() as f64) as f32 * 32_640.0
+    }
 }
 
 const TONE_K: f32 = 64.0;
@@ -171,7 +184,7 @@ impl Projector {
             let fx = px - x0 as f32;
             let fy = py - y0 as f32;
             let mass = p.mass;
-            let origin = p.species.origin();
+            let origin = p.tint;
 
             let mut add = |xi: i32, yi: i32, weight: f32| {
                 if weight <= 0.0 || xi < 0 || yi < 0 {
@@ -209,6 +222,7 @@ mod tests {
             vel: Vec2::ZERO,
             mass,
             species,
+            tint: species.origin(),
         }
     }
 
@@ -257,6 +271,34 @@ mod tests {
         let empty = projector.render(&far);
         assert!(empty.density.iter().all(|d| *d == 0));
         assert!(empty.tint.iter().all(|t| *t == 128));
+    }
+
+    #[test]
+    fn dot_estimate_scales_with_mean_display_density() {
+        let black = DisplayField {
+            width: 64,
+            height: 36,
+            density: vec![0; 64 * 36],
+            tint: vec![128; 64 * 36],
+        };
+        assert_eq!(black.dot_estimate(), 0.0);
+
+        let half = DisplayField {
+            width: 64,
+            height: 36,
+            density: vec![u16::MAX / 2; 64 * 36],
+            tint: vec![128; 64 * 36],
+        };
+        let estimate = half.dot_estimate();
+        assert!((estimate - 16_320.0).abs() < 50.0, "estimate {estimate}");
+
+        let fine = DisplayField {
+            width: 128,
+            height: 72,
+            density: vec![u16::MAX / 2; 128 * 72],
+            tint: vec![128; 128 * 72],
+        };
+        assert!((fine.dot_estimate() - estimate).abs() < 1.0);
     }
 
     #[test]

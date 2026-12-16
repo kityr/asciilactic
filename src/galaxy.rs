@@ -20,14 +20,22 @@ pub enum PresetName {
     Flyby,
     MinorAccretion,
     HeadOn,
+    GrandDesign,
+    Spiral,
+    BarredSpiral,
+    Satellite,
 }
 
 impl PresetName {
-    pub const ALL: [PresetName; 4] = [
+    pub const ALL: [PresetName; 8] = [
         PresetName::MajorMerger,
         PresetName::Flyby,
         PresetName::MinorAccretion,
         PresetName::HeadOn,
+        PresetName::GrandDesign,
+        PresetName::Spiral,
+        PresetName::BarredSpiral,
+        PresetName::Satellite,
     ];
 
     pub fn name(self) -> &'static str {
@@ -36,6 +44,10 @@ impl PresetName {
             Self::Flyby => "flyby",
             Self::MinorAccretion => "minor-accretion",
             Self::HeadOn => "head-on",
+            Self::GrandDesign => "grand-design",
+            Self::Spiral => "spiral",
+            Self::BarredSpiral => "barred-spiral",
+            Self::Satellite => "satellite",
         }
     }
 
@@ -45,7 +57,20 @@ impl PresetName {
             Self::Flyby => "a fast, wide encounter that pulls out long tidal tails",
             Self::MinorAccretion => "a smaller companion is shredded and swallowed",
             Self::HeadOn => "a nearly radial collision that rings and merges",
+            Self::GrandDesign => "one isolated grand-design spiral with strong, open arms",
+            Self::Spiral => "one isolated, gently wound two-armed spiral",
+            Self::BarredSpiral => "one isolated barred spiral with a bright central bar",
+            Self::Satellite => "a large spiral with a small companion in a wide orbit",
         }
+    }
+
+    /// Rotating presets replay their initial galaxy pattern rigidly so spiral
+    /// structure does not wind away; the collision presets use live N-body gravity.
+    pub fn is_rotating(self) -> bool {
+        matches!(
+            self,
+            Self::GrandDesign | Self::Spiral | Self::BarredSpiral | Self::Satellite
+        )
     }
 
     pub fn scene_spec(self, seed: u64) -> SceneSpec {
@@ -69,8 +94,13 @@ impl PresetName {
             v_tangent: 0.35,
             spin_a: 1.0,
             spin_b: 1.0,
+            arm_count: 2,
             arm_strength: 0.85,
             arm_pitch: 2.3,
+            bar_strength: 0.0,
+            bar_length: 0.0,
+            companion_scale: 1.0,
+            pattern_speed: 0.25,
             view_half_height: 13.0,
         };
 
@@ -103,6 +133,46 @@ impl PresetName {
                 spec.spin_b = -1.0;
                 spec.view_half_height = 13.0;
             }
+            Self::GrandDesign => {
+                spec.mass_ratio = 0.0;
+                spec.steps_per_frame = 1;
+                spec.arm_strength = 0.95;
+                spec.arm_pitch = 2.0;
+                spec.pattern_speed = 0.26;
+                spec.view_half_height = 9.0;
+            }
+            Self::Spiral => {
+                spec.mass_ratio = 0.0;
+                spec.steps_per_frame = 1;
+                spec.arm_strength = 0.65;
+                spec.arm_pitch = 3.0;
+                spec.pattern_speed = 0.22;
+                spec.view_half_height = 9.0;
+            }
+            Self::BarredSpiral => {
+                spec.mass_ratio = 0.0;
+                spec.steps_per_frame = 1;
+                spec.arm_strength = 0.65;
+                spec.arm_pitch = 2.5;
+                spec.bar_strength = 0.90;
+                spec.bar_length = 2.1;
+                spec.pattern_speed = 0.24;
+                spec.view_half_height = 9.0;
+            }
+            Self::Satellite => {
+                spec.mass_ratio = 0.10;
+                spec.companion_scale = 0.55;
+                spec.steps_per_frame = 1;
+                spec.separation = 9.5;
+                spec.impact = 0.0;
+                spec.v_radial = 0.0;
+                spec.v_tangent = 0.76;
+                spec.spin_b = -1.0;
+                spec.arm_strength = 0.85;
+                spec.arm_pitch = 2.3;
+                spec.pattern_speed = 0.24;
+                spec.view_half_height = 10.5;
+            }
         }
 
         spec
@@ -118,8 +188,12 @@ impl FromStr for PresetName {
             "flyby" | "fly-by" => Ok(Self::Flyby),
             "minor-accretion" | "minor" | "accretion" => Ok(Self::MinorAccretion),
             "head-on" | "headon" => Ok(Self::HeadOn),
+            "grand-design" | "granddesign" => Ok(Self::GrandDesign),
+            "spiral" | "regular-spiral" | "spiral-rotating" => Ok(Self::Spiral),
+            "barred-spiral" | "barred" | "bar" => Ok(Self::BarredSpiral),
+            "satellite" | "spiral-satellite" | "with-satellite" => Ok(Self::Satellite),
             other => Err(format!(
-                "unknown preset '{other}' (choose major-merger, flyby, minor-accretion, head-on)"
+                "unknown preset '{other}' (choose major-merger, flyby, minor-accretion, head-on, grand-design, spiral, barred-spiral, satellite)"
             )),
         }
     }
@@ -137,20 +211,30 @@ pub struct SceneSpec {
     pub softening: f32,
     pub disk_mass: f32,
     pub halo_mass: f32,
-    /// Mass of galaxy B divided by mass of galaxy A.
+    /// Mass of galaxy B divided by mass of galaxy A. Zero means a single galaxy.
     pub mass_ratio: f32,
     pub disk_scale: f32,
     pub halo_scale: f32,
+    /// Size multiplier for galaxy B's disk and halo.
+    pub companion_scale: f32,
     pub separation: f32,
     pub impact: f32,
     pub v_radial: f32,
     pub v_tangent: f32,
     pub spin_a: f32,
     pub spin_b: f32,
-    /// Relative amplitude of the two-armed spiral perturbation in the initial disk.
+    /// Number of logarithmic spiral arms.
+    pub arm_count: u32,
+    /// Relative amplitude of the spiral perturbation in the initial disk.
     pub arm_strength: f32,
     /// Cotangent of the spiral pitch angle: larger values wind the arms more tightly.
     pub arm_pitch: f32,
+    /// Relative amplitude of the central bar perturbation.
+    pub bar_strength: f32,
+    /// Bar half-length in units of the disk scale length.
+    pub bar_length: f32,
+    /// Rigid pattern rotation speed in radians per simulation time unit (rotating presets only).
+    pub pattern_speed: f32,
     pub view_half_height: f32,
 }
 
@@ -160,6 +244,10 @@ fn preset_salt(preset: PresetName) -> u64 {
         PresetName::Flyby => 0xD1B5_4A32_D192_ED03,
         PresetName::MinorAccretion => 0x94D0_49BB_1331_11EB,
         PresetName::HeadOn => 0xBF58_476D_1CE4_E5B9,
+        PresetName::GrandDesign => 0x2545_F491_4F6C_DD1D,
+        PresetName::Spiral => 0x9FB2_1C65_1A4B_8E1D,
+        PresetName::BarredSpiral => 0xC2B2_AE3D_27D4_EB4F,
+        PresetName::Satellite => 0x1656_67B1_9E37_79F9,
     }
 }
 
@@ -190,9 +278,13 @@ struct GalaxyBuild {
     n_halos: usize,
     star_species: Species,
     halo_species: Species,
+    arm_count: u32,
     arm_strength: f32,
     arm_pitch: f32,
     arm_phase: f32,
+    bar_strength: f32,
+    bar_radius: f32,
+    bar_phase: f32,
 }
 
 fn add_galaxy(rng: &mut ChaCha8Rng, out: &mut Vec<Particle>, g: &GalaxyBuild) {
@@ -209,10 +301,16 @@ fn add_galaxy(rng: &mut ChaCha8Rng, out: &mut Vec<Particle>, g: &GalaxyBuild) {
                 continue;
             }
             let theta = rng.gen::<f32>() * TAU;
-            let phase =
-                2.0 * (theta + g.spin * g.arm_pitch * (r / g.disk_scale).ln()) + g.arm_phase;
-            let arm_weight = 1.0 + g.arm_strength * phase.cos();
-            if rng.gen::<f32>() * (1.0 + g.arm_strength) <= arm_weight {
+            let phase = g.arm_count as f32
+                * (theta + g.spin * g.arm_pitch * (r / g.disk_scale).ln())
+                + g.arm_phase;
+            let mut weight = 1.0 + g.arm_strength * phase.cos();
+            if g.bar_radius > 0.0 && r < g.bar_radius {
+                let x = r / g.bar_radius;
+                let window = (1.0 - x * x).max(0.0);
+                weight += g.bar_strength * window * window * (2.0 * (theta - g.bar_phase)).cos();
+            }
+            if rng.gen::<f32>() * (1.0 + g.arm_strength + g.bar_strength) <= weight {
                 break (r, theta);
             }
         };
@@ -223,12 +321,16 @@ fn add_galaxy(rng: &mut ChaCha8Rng, out: &mut Vec<Particle>, g: &GalaxyBuild) {
         let sigma = 0.035 * v_c;
         let v_tan = v_c * 0.97 * g.spin + normal(rng) * sigma;
         let v_rad = normal(rng) * sigma;
+        let base = g.star_species.origin();
+        let core = (-(r / (1.6 * g.disk_scale)).powi(2)).exp();
+        let tint = base + (0.5 - base) * core;
 
         out.push(Particle {
             pos: g.center + radial * r,
             vel: g.bulk + tangential * v_tan + radial * v_rad,
             mass: star_mass,
             species: g.star_species,
+            tint,
         });
     }
 
@@ -255,6 +357,7 @@ fn add_galaxy(rng: &mut ChaCha8Rng, out: &mut Vec<Particle>, g: &GalaxyBuild) {
             vel: g.bulk + tangential * v_tan + dispersion,
             mass: halo_mass,
             species: g.halo_species,
+            tint: g.halo_species.origin(),
         });
     }
 }
@@ -273,28 +376,56 @@ pub fn build_particles(spec: &SceneSpec) -> Result<Vec<Particle>> {
     if halos < 2 {
         bail!("need at least 2 halo particles");
     }
-    if spec.mass_ratio <= 0.0 || !spec.mass_ratio.is_finite() {
-        bail!("mass ratio must be positive and finite");
+    if spec.mass_ratio < 0.0 || !spec.mass_ratio.is_finite() {
+        bail!("mass ratio must be zero (single galaxy) or positive and finite");
+    }
+    if spec.companion_scale <= 0.0 || !spec.companion_scale.is_finite() {
+        bail!("companion scale must be positive and finite");
+    }
+    if spec.arm_count == 0 {
+        bail!("arm count must be at least 1");
     }
 
     let mut rng = ChaCha8Rng::seed_from_u64(spec.seed ^ preset_salt(spec.preset));
     let q = spec.mass_ratio;
+    let has_companion = q > 0.0;
     let mass_a = spec.disk_mass + spec.halo_mass;
     let mass_b = mass_a * q;
     let mass_total = mass_a + mass_b;
     let frac_a = mass_a / mass_total;
 
-    let stars_a = ((stars as f32 * frac_a).round() as usize).clamp(1, stars - 1);
-    let halos_a = ((halos as f32 * frac_a).round() as usize).clamp(1, halos - 1);
+    let stars_a = if has_companion {
+        ((stars as f32 * frac_a).round() as usize).clamp(1, stars - 1)
+    } else {
+        stars
+    };
+    let halos_a = if has_companion {
+        ((halos as f32 * frac_a).round() as usize).clamp(1, halos - 1)
+    } else {
+        halos
+    };
 
     let r_rel = Vec2::new(spec.separation, spec.impact);
     let v_rel = Vec2::new(-spec.v_radial, -spec.v_tangent);
-    let center_a = r_rel * -0.5;
-    let center_b = r_rel * 0.5;
-    let bulk_a = v_rel * (-(mass_b / mass_total));
-    let bulk_b = v_rel * (mass_a / mass_total);
+    let (center_a, center_b, bulk_a, bulk_b) = if has_companion {
+        (
+            r_rel * -0.5,
+            r_rel * 0.5,
+            v_rel * (-(mass_b / mass_total)),
+            v_rel * (mass_a / mass_total),
+        )
+    } else {
+        (Vec2::ZERO, Vec2::ZERO, Vec2::ZERO, Vec2::ZERO)
+    };
     let arm_phase_a = rng.gen::<f32>() * TAU;
     let arm_phase_b = rng.gen::<f32>() * TAU;
+    let bar_phase_a = rng.gen::<f32>() * std::f32::consts::PI;
+    let bar_phase_b = rng.gen::<f32>() * std::f32::consts::PI;
+    let companion_scale = if has_companion {
+        spec.companion_scale
+    } else {
+        1.0
+    };
 
     let mut particles = Vec::with_capacity(stars + halos);
 
@@ -313,32 +444,44 @@ pub fn build_particles(spec: &SceneSpec) -> Result<Vec<Particle>> {
             n_halos: halos_a,
             star_species: Species::StarA,
             halo_species: Species::HaloA,
+            arm_count: spec.arm_count,
             arm_strength: spec.arm_strength,
             arm_pitch: spec.arm_pitch,
             arm_phase: arm_phase_a,
+            bar_strength: spec.bar_strength,
+            bar_radius: spec.bar_length * spec.disk_scale,
+            bar_phase: bar_phase_a,
         },
     );
 
-    add_galaxy(
-        &mut rng,
-        &mut particles,
-        &GalaxyBuild {
-            disk_mass: spec.disk_mass * q,
-            halo_mass: spec.halo_mass * q,
-            disk_scale: spec.disk_scale,
-            halo_scale: spec.halo_scale,
-            spin: spec.spin_b,
-            center: center_b,
-            bulk: bulk_b,
-            n_stars: stars - stars_a,
-            n_halos: halos - halos_a,
-            star_species: Species::StarB,
-            halo_species: Species::HaloB,
-            arm_strength: spec.arm_strength,
-            arm_pitch: spec.arm_pitch,
-            arm_phase: arm_phase_b,
-        },
-    );
+    if has_companion {
+        let disk_scale_b = spec.disk_scale * companion_scale;
+        let halo_scale_b = spec.halo_scale * companion_scale;
+        add_galaxy(
+            &mut rng,
+            &mut particles,
+            &GalaxyBuild {
+                disk_mass: spec.disk_mass * q,
+                halo_mass: spec.halo_mass * q,
+                disk_scale: disk_scale_b,
+                halo_scale: halo_scale_b,
+                spin: spec.spin_b,
+                center: center_b,
+                bulk: bulk_b,
+                n_stars: stars - stars_a,
+                n_halos: halos - halos_a,
+                star_species: Species::StarB,
+                halo_species: Species::HaloB,
+                arm_count: spec.arm_count,
+                arm_strength: spec.arm_strength,
+                arm_pitch: spec.arm_pitch,
+                arm_phase: arm_phase_b,
+                bar_strength: spec.bar_strength,
+                bar_radius: spec.bar_length * disk_scale_b,
+                bar_phase: bar_phase_b,
+            },
+        );
+    }
 
     let (com, total_mass) = center_of_mass(&particles);
     let com_vel = total_momentum(&particles) * (1.0 / total_mass);

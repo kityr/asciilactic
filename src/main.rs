@@ -84,7 +84,7 @@ impl VisualArgs {
 
 #[derive(Args, Debug, Clone)]
 struct LiveArgs {
-    /// Scene preset: major-merger, flyby, minor-accretion, head-on
+    /// Scene preset: major-merger, flyby, minor-accretion, head-on, grand-design, spiral, barred-spiral, satellite
     #[arg(long, default_value = "major-merger", value_name = "NAME")]
     preset: PresetName,
 
@@ -133,7 +133,7 @@ impl Default for LiveArgs {
 
 #[derive(Args, Debug, Clone)]
 struct RecordArgs {
-    /// Scene preset: major-merger, flyby, minor-accretion, head-on
+    /// Scene preset: major-merger, flyby, minor-accretion, head-on, grand-design, spiral, barred-spiral, satellite
     #[arg(long, default_value = "major-merger", value_name = "NAME")]
     preset: PresetName,
 
@@ -148,6 +148,14 @@ struct RecordArgs {
     /// Playback frame rate stored in the clip
     #[arg(long, default_value_t = DEFAULT_FPS, value_parser = parse_fps)]
     fps: u32,
+
+    /// Slow-motion factor: divides the physics timestep, slowing motion and improving time resolution
+    #[arg(long, default_value_t = 1.0, value_parser = parse_slow_factor, value_name = "FACTOR")]
+    slow: f32,
+
+    /// End early when estimated visible Braille dots fall below N (0 disables)
+    #[arg(long, default_value_t = 12, value_parser = parse_stop_dots, value_name = "DOTS")]
+    stop_dots: u32,
 
     /// Simulation field resolution
     #[arg(long, default_value = "256x144", value_name = "WxH")]
@@ -245,6 +253,28 @@ fn parse_steps(s: &str) -> std::result::Result<u32, String> {
     }
 }
 
+fn parse_slow_factor(s: &str) -> std::result::Result<f32, String> {
+    let v: f32 = s
+        .parse()
+        .map_err(|_| format!("invalid slow-motion factor '{s}'"))?;
+    if v.is_finite() && (1.0..=16.0).contains(&v) {
+        Ok(v)
+    } else {
+        Err("slow-motion factor must be between 1.0 and 16.0".to_string())
+    }
+}
+
+fn parse_stop_dots(s: &str) -> std::result::Result<u32, String> {
+    let v: u32 = s
+        .parse()
+        .map_err(|_| format!("invalid stop-dots value '{s}'"))?;
+    if v <= 1_000_000 {
+        Ok(v)
+    } else {
+        Err("stop-dots must be between 0 and 1000000".to_string())
+    }
+}
+
 fn parse_seconds(s: &str) -> std::result::Result<u32, String> {
     let v: u32 = s
         .parse()
@@ -319,6 +349,7 @@ fn run_record(args: &RecordArgs) -> Result<()> {
     if let Some(steps) = args.steps_per_frame {
         spec.steps_per_frame = steps;
     }
+    spec.dt /= args.slow;
     let total_frames = args
         .seconds
         .checked_mul(args.fps)
@@ -334,41 +365,65 @@ fn run_record(args: &RecordArgs) -> Result<()> {
         args.field.height
     );
     eprintln!(
-        "recording '{}': {}s at {} fps = {} frames, {} stars + {} halo, field {}",
+        "recording '{}': {}s at {} fps = {} frames, slow x{}, {} stars + {} halo, field {}",
         args.output.display(),
         args.seconds,
         args.fps,
         total_frames,
+        args.slow,
         spec.stars,
         spec.halos,
         args.field
     );
+    if args.stop_dots > 0 {
+        eprintln!(
+            "  ending early if estimated visible Braille dots fall below {}",
+            args.stop_dots
+        );
+    }
 
     let started = Instant::now();
+    let rotating = spec.preset.is_rotating();
     let mut scene = LiveScene::new(spec, args.field)?;
     let mut writer = ClipWriter::create(&args.output, args.field, args.fps, total_frames, &title)?;
     let progress_every = (total_frames / 10).max(1);
+    let mut written = 0u32;
+    let mut stopped_early = false;
 
     for index in 0..total_frames {
         let frame = scene.next_frame();
+        let dots = frame.dot_estimate();
+        if !rotating && args.stop_dots > 0 && written >= args.fps && dots < args.stop_dots as f32 {
+            stopped_early = true;
+            eprintln!(
+                "\r  fading out at frame {} ({:.1} estimated dots); ending clip early",
+                index + 1,
+                dots
+            );
+            break;
+        }
         writer
             .write_frame(&frame)
-            .with_context(|| format!("failed while writing frame {index}"))?;
-        if index % progress_every == 0 || index + 1 == total_frames {
+            .with_context(|| format!("failed while writing frame {written}"))?;
+        written += 1;
+        if written.is_multiple_of(progress_every) || written == total_frames {
             eprint!(
                 "\r  frame {}/{} ({}%)",
-                index + 1,
+                written,
                 total_frames,
-                (index + 1) * 100 / total_frames
+                written * 100 / total_frames
             );
             let _ = std::io::stderr().flush();
         }
     }
     writer.finish()?;
     eprintln!(
-        "\nfinished in {:.1}s -> {}",
+        "\nfinished in {:.1}s -> {} ({} frames, {:.1}s{})",
         started.elapsed().as_secs_f32(),
-        args.output.display()
+        args.output.display(),
+        written,
+        written as f32 / args.fps as f32,
+        if stopped_early { ", stopped early" } else { "" }
     );
     Ok(())
 }
