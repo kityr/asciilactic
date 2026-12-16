@@ -4,7 +4,7 @@ use asciilactic::codec::ClipWriter;
 use asciilactic::field::Dims;
 use asciilactic::galaxy::{PresetName, DEFAULT_FPS};
 use asciilactic::glyph::{ColorArg, GlyphArg, Theme};
-use asciilactic::source::{LiveScene, LiveSource, PlaylistSource};
+use asciilactic::source::{collect_clips, LiveScene, LiveSource, PlaylistSource};
 use clap::{Args, Parser, Subcommand};
 use std::io::Write;
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ enum Commands {
     Record(RecordArgs),
     /// Play one or more recorded clips
     Play(PlayArgs),
-    /// Run full-screen and leave on any key press
+    /// Run full-screen as a rotating screensaver (any key exits unless --ignore-input)
     Screensaver(ScreensaverArgs),
 }
 
@@ -171,14 +171,40 @@ struct RecordArgs {
 }
 
 #[derive(Args, Debug, Clone)]
-struct PlayArgs {
-    /// Recorded .glx clip files to play in order
-    #[arg(required = true, value_name = "CLIP")]
+struct PlaylistArgs {
+    /// .glx clip files to play (order is preserved unless --shuffle is set)
+    #[arg(value_name = "CLIP")]
     files: Vec<PathBuf>,
+
+    /// Add every .glx clip found in this directory (repeatable)
+    #[arg(long = "dir", value_name = "DIR")]
+    dirs: Vec<PathBuf>,
+
+    /// Also recurse into subdirectories of --dir
+    #[arg(short = 'r', long)]
+    recursive: bool,
+
+    /// Shuffle the playlist and reshuffle after each full pass
+    #[arg(long)]
+    shuffle: bool,
+
+    /// Seed for shuffle order (and live screensaver scenes when no clips are given)
+    #[arg(long, value_name = "SEED")]
+    seed: Option<u64>,
+}
+
+#[derive(Args, Debug, Clone)]
+struct PlayArgs {
+    #[command(flatten)]
+    playlist: PlaylistArgs,
 
     /// Stop after the last clip instead of looping
     #[arg(long)]
     no_loop: bool,
+
+    /// Ignore all keyboard and mouse input; run until killed or the window closes
+    #[arg(long)]
+    ignore_input: bool,
 
     #[command(flatten)]
     visual: VisualArgs,
@@ -186,17 +212,16 @@ struct PlayArgs {
 
 #[derive(Args, Debug, Clone)]
 struct ScreensaverArgs {
-    /// Optional clips to loop; without them, live presets rotate automatically
-    #[arg(value_name = "CLIP")]
-    files: Vec<PathBuf>,
+    #[command(flatten)]
+    playlist: PlaylistArgs,
 
-    /// Random seed used for live scenes
-    #[arg(long, default_value_t = 42)]
-    seed: u64,
-
-    /// Seconds per live scene before rotating to the next preset
+    /// Seconds per live scene before rotating when no clips or dirs are given
     #[arg(long, default_value_t = 30, value_parser = parse_scene_seconds)]
     scene_seconds: u32,
+
+    /// Ignore all keyboard and mouse input; run until killed or the window closes
+    #[arg(long)]
+    ignore_input: bool,
 
     #[command(flatten)]
     visual: VisualArgs,
@@ -350,22 +375,44 @@ fn run_record(args: &RecordArgs) -> Result<()> {
 
 fn run_play(args: &PlayArgs) -> Result<()> {
     let mut settings = args.visual.settings();
-    let mut source = PlaylistSource::new(args.files.clone(), !args.no_loop)?;
-    app::run(&mut source, &mut settings, AppOptions::default())
+    let paths = collect_clips(
+        &args.playlist.files,
+        &args.playlist.dirs,
+        args.playlist.recursive,
+    )?;
+    let mut source = PlaylistSource::new(
+        paths,
+        !args.no_loop,
+        args.playlist.shuffle,
+        args.playlist.seed,
+    )?;
+    let options = AppOptions {
+        exit_on_any_key: false,
+        ignore_input: args.ignore_input,
+    };
+    app::run(&mut source, &mut settings, options)
 }
 
 fn run_screensaver(args: &ScreensaverArgs) -> Result<()> {
     let mut settings = args.visual.settings();
     let options = AppOptions {
         exit_on_any_key: true,
+        ignore_input: args.ignore_input,
     };
-    if !args.files.is_empty() {
-        let mut source = PlaylistSource::new(args.files.clone(), true)?;
+    let has_playlist_input = !args.playlist.files.is_empty() || !args.playlist.dirs.is_empty();
+    if has_playlist_input {
+        let paths = collect_clips(
+            &args.playlist.files,
+            &args.playlist.dirs,
+            args.playlist.recursive,
+        )?;
+        let mut source =
+            PlaylistSource::new(paths, true, args.playlist.shuffle, args.playlist.seed)?;
         app::run(&mut source, &mut settings, options)
     } else {
         let mut source = LiveSource::new(
             PresetName::ALL.to_vec(),
-            args.seed,
+            args.playlist.seed.unwrap_or(42),
             None,
             None,
             None,

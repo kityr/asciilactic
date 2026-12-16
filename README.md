@@ -14,7 +14,8 @@ asciilactic live
 - Glyph styles: Braille dots, quadrant blocks, shade blocks, vertical bars, ASCII, and custom symbol ramps.
 - Themes and color-depth fallbacks, including monochrome and `NO_COLOR`.
 - Resize-aware full-screen display with keyboard controls.
-- `screensaver` mode that loops scenes and exits on any key.
+- Directory playlists, recursive scanning, and a reshuffling shuffle mode.
+- `screensaver` mode that loops scenes and exits on any key, plus `--ignore-input` for unattended playback.
 
 ## Build and run
 
@@ -30,9 +31,11 @@ With no subcommand, the app starts a live major merger. Use `cargo run --release
 ```text
 asciilactic [live] [OPTIONS]
 asciilactic record [OPTIONS] -o CLIP.glx
-asciilactic play CLIP.glx [CLIP.glx ...] [OPTIONS]
-asciilactic screensaver [CLIP.glx ...] [OPTIONS]
+asciilactic play [OPTIONS] [CLIP]...
+asciilactic screensaver [OPTIONS] [CLIP]...
 ```
+
+`play` and `screensaver` also accept `--dir DIR` instead of explicit files.
 
 ### Live
 
@@ -75,26 +78,44 @@ A clip stores the display-density fields, not a terminal recording. Playback can
 ```sh
 asciilactic play merger.glx
 asciilactic play merger.glx flyby.glx --glyphs ascii --theme amber --no-loop
+asciilactic play --dir ~/clips --shuffle
+asciilactic play --dir ~/clips --shuffle --recursive --seed 7
 ```
 
-Clips loop by default; `--no-loop` stops after the last clip. Press `n` to skip to the next file.
+- Clips loop by default; `--no-loop` stops after the last clip.
+- Press `n` to skip to the next file.
+- `--dir DIR` adds every `.glx` file found directly in `DIR`. The flag is repeatable and ignores other file types.
+- `-r` / `--recursive` also scans subdirectories of each `--dir`.
+- Explicit clip paths keep their order; directory clips are sorted before being appended.
+- `--shuffle` shuffles the whole playlist and reshuffles after every full pass, avoiding an immediate repeat of the clip that just finished. Use `--seed N` for a repeatable order.
+- `--ignore-input` ignores all keyboard and mouse input. The playlist keeps running until the process receives a signal or the terminal window closes.
 
 ### Screensaver
 
 ```sh
 asciilactic screensaver
 asciilactic screensaver merger.glx flyby.glx --glyphs braille
+asciilactic screensaver --dir ~/clips --shuffle
 ```
 
-- With no files, live presets rotate automatically every 30 seconds (change with `--scene-seconds`).
-- With files, the clip playlist loops.
-- The first key press exits.
+- With no clips and no `--dir`, live presets rotate automatically every 30 seconds (change with `--scene-seconds`).
+- With clips and/or `--dir`, the clip playlist loops just like `play`.
+- Normally the first key press exits. Mouse clicks are never captured; they do not by themselves exit.
+- `--ignore-input` disables the key-press exit and all playback controls, so keys and mouse input are ignored completely.
+
+When `--ignore-input` is active, terminal `Ctrl+C` is treated as an ordinary key event and ignored. Stop the process with `kill <pid>`, a window-close signal, or terminate the launcher.
+
+For a terminal used as a non-interactive wallpaper:
+
+```sh
+asciilactic play --dir ~/clips --shuffle --ignore-input
+```
 
 `asciilactic` does not try to detect idle time outside its own terminal. Use a shell, tmux, or terminal-emulator launcher to start `asciilactic screensaver` after an idle period.
 
 ## Controls
 
-Screensaver mode: any key exits. In live, play, and the default command:
+Screensaver mode (without `--ignore-input`): any key exits. In live, play, and the default command; all controls are disabled under `--ignore-input`:
 
 | Key | Action |
 |---|---|

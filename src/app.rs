@@ -23,6 +23,7 @@ pub struct VisualSettings {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AppOptions {
     pub exit_on_any_key: bool,
+    pub ignore_input: bool,
 }
 
 pub fn run(
@@ -75,7 +76,7 @@ fn run_inner(
 
         while event::poll(Duration::ZERO)? {
             match event::read()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                Event::Key(key) if key.kind == KeyEventKind::Press && !options.ignore_input => {
                     if options.exit_on_any_key || is_ctrl_c(&key) {
                         return Ok(());
                     }
