@@ -2,6 +2,10 @@
 
 A full-screen terminal screensaver for galaxies: watch two galaxies collide, evolve, and merge, or watch grand-design, regular, barred, and satellite spirals rotate. Drawn with Braille dots, block characters, or ASCII, it can run live or play back a clip that was simulated and recorded earlier.
 
+![asciilactic major merger animation](assets/major-merger.gif)
+
+*Major merger playback of `major-merger-90s.glx`: recorded with `--slow 3` and sped up 3× here to show the evolution at normal speed.*
+
 ```text
 asciilactic live
 ```
