@@ -1,5 +1,6 @@
 use crate::sim::{center_of_mass, total_momentum, Particle, Species};
 use crate::vec::Vec2;
+use crate::wave::WaveGalaxy;
 use anyhow::{bail, Result};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha8Rng;
@@ -60,12 +61,14 @@ impl PresetName {
             Self::GrandDesign => "one isolated grand-design spiral with strong, open arms",
             Self::Spiral => "one isolated, gently wound two-armed spiral",
             Self::BarredSpiral => "one isolated barred spiral with a bright central bar",
-            Self::Satellite => "a large spiral with a small companion in a wide orbit",
+            Self::Satellite => {
+                "a large spiral tidally stripping a smaller companion in a close orbit"
+            }
         }
     }
 
-    /// Rotating presets replay their initial galaxy pattern rigidly so spiral
-    /// structure does not wind away; the collision presets use live N-body gravity.
+    /// Presets whose disks carry an imposed rotating density-wave potential so
+    /// spiral arms and bars keep their pattern while stars orbit through them.
     pub fn is_rotating(self) -> bool {
         matches!(
             self,
@@ -138,7 +141,7 @@ impl PresetName {
                 spec.steps_per_frame = 1;
                 spec.arm_strength = 0.95;
                 spec.arm_pitch = 2.0;
-                spec.pattern_speed = 0.26;
+                spec.pattern_speed = 0.20;
                 spec.view_half_height = 9.0;
             }
             Self::Spiral => {
@@ -146,7 +149,7 @@ impl PresetName {
                 spec.steps_per_frame = 1;
                 spec.arm_strength = 0.65;
                 spec.arm_pitch = 3.0;
-                spec.pattern_speed = 0.22;
+                spec.pattern_speed = 0.18;
                 spec.view_half_height = 9.0;
             }
             Self::BarredSpiral => {
@@ -156,21 +159,21 @@ impl PresetName {
                 spec.arm_pitch = 2.5;
                 spec.bar_strength = 0.90;
                 spec.bar_length = 2.1;
-                spec.pattern_speed = 0.24;
+                spec.pattern_speed = 0.20;
                 spec.view_half_height = 9.0;
             }
             Self::Satellite => {
                 spec.mass_ratio = 0.10;
                 spec.companion_scale = 0.55;
                 spec.steps_per_frame = 1;
-                spec.separation = 9.5;
+                spec.separation = 7.5;
                 spec.impact = 0.0;
                 spec.v_radial = 0.0;
-                spec.v_tangent = 0.76;
+                spec.v_tangent = 0.824;
                 spec.spin_b = -1.0;
                 spec.arm_strength = 0.85;
                 spec.arm_pitch = 2.3;
-                spec.pattern_speed = 0.24;
+                spec.pattern_speed = 0.20;
                 spec.view_half_height = 10.5;
             }
         }
@@ -233,7 +236,8 @@ pub struct SceneSpec {
     pub bar_strength: f32,
     /// Bar half-length in units of the disk scale length.
     pub bar_length: f32,
-    /// Rigid pattern rotation speed in radians per simulation time unit (rotating presets only).
+    /// Angular pattern speed of the density wave in radians per simulation time unit
+    /// (density-wave presets only).
     pub pattern_speed: f32,
     pub view_half_height: f32,
 }
@@ -367,7 +371,51 @@ fn rotate(v: Vec2, angle: f32) -> Vec2 {
     Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c)
 }
 
+/// Per-galaxy initial parameters needed to build the density-wave potential.
+pub struct GalaxyWaveBuild {
+    pub disk_mass: f32,
+    pub halo_mass: f32,
+    pub disk_scale: f32,
+    pub halo_scale: f32,
+    pub spin: f32,
+    pub arm_count: u32,
+    pub arm_pitch: f32,
+    pub arm_phase: f32,
+    pub arm_strength: f32,
+    pub bar_strength: f32,
+    pub bar_length: f32,
+    pub bar_phase: f32,
+    pub pattern_speed: f32,
+}
+
+impl GalaxyWaveBuild {
+    pub fn to_wave(&self) -> WaveGalaxy {
+        WaveGalaxy {
+            disk_mass: self.disk_mass,
+            disk_scale: self.disk_scale,
+            spin: self.spin,
+            arm_count: self.arm_count,
+            arm_pitch: self.arm_pitch,
+            arm_phase: self.arm_phase,
+            arm_strength: self.arm_strength,
+            bar_strength: self.bar_strength,
+            bar_length: self.bar_length,
+            bar_phase: self.bar_phase,
+            pattern_speed: self.pattern_speed,
+        }
+    }
+}
+
+pub struct BuiltSystem {
+    pub particles: Vec<Particle>,
+    pub galaxies: Vec<Option<GalaxyWaveBuild>>,
+}
+
 pub fn build_particles(spec: &SceneSpec) -> Result<Vec<Particle>> {
+    Ok(build_system(spec)?.particles)
+}
+
+pub fn build_system(spec: &SceneSpec) -> Result<BuiltSystem> {
     let stars = spec.stars;
     let halos = spec.halos;
     if stars < 2 {
@@ -428,6 +476,7 @@ pub fn build_particles(spec: &SceneSpec) -> Result<Vec<Particle>> {
     };
 
     let mut particles = Vec::with_capacity(stars + halos);
+    let mut galaxies = Vec::with_capacity(2);
 
     add_galaxy(
         &mut rng,
@@ -453,6 +502,21 @@ pub fn build_particles(spec: &SceneSpec) -> Result<Vec<Particle>> {
             bar_phase: bar_phase_a,
         },
     );
+    galaxies.push(Some(GalaxyWaveBuild {
+        disk_mass: spec.disk_mass,
+        halo_mass: spec.halo_mass,
+        disk_scale: spec.disk_scale,
+        halo_scale: spec.halo_scale,
+        spin: spec.spin_a,
+        arm_count: spec.arm_count,
+        arm_pitch: spec.arm_pitch,
+        arm_phase: arm_phase_a,
+        arm_strength: spec.arm_strength,
+        bar_strength: spec.bar_strength,
+        bar_length: spec.bar_length,
+        bar_phase: bar_phase_a,
+        pattern_speed: spec.pattern_speed,
+    }));
 
     if has_companion {
         let disk_scale_b = spec.disk_scale * companion_scale;
@@ -481,6 +545,23 @@ pub fn build_particles(spec: &SceneSpec) -> Result<Vec<Particle>> {
                 bar_phase: bar_phase_b,
             },
         );
+        galaxies.push(Some(GalaxyWaveBuild {
+            disk_mass: spec.disk_mass * q,
+            halo_mass: spec.halo_mass * q,
+            disk_scale: disk_scale_b,
+            halo_scale: halo_scale_b,
+            spin: spec.spin_b,
+            arm_count: spec.arm_count,
+            arm_pitch: spec.arm_pitch,
+            arm_phase: arm_phase_b,
+            arm_strength: spec.arm_strength,
+            bar_strength: spec.bar_strength,
+            bar_length: spec.bar_length,
+            bar_phase: bar_phase_b,
+            pattern_speed: spec.pattern_speed,
+        }));
+    } else {
+        galaxies.push(None);
     }
 
     let (com, total_mass) = center_of_mass(&particles);
@@ -495,8 +576,15 @@ pub fn build_particles(spec: &SceneSpec) -> Result<Vec<Particle>> {
         p.pos = rotate(p.pos, angle);
         p.vel = rotate(p.vel, angle);
     }
+    for galaxy in galaxies.iter_mut().flatten() {
+        galaxy.arm_phase -= galaxy.arm_count as f32 * angle;
+        galaxy.bar_phase += angle;
+    }
 
-    Ok(particles)
+    Ok(BuiltSystem {
+        particles,
+        galaxies,
+    })
 }
 
 #[cfg(test)]

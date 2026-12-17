@@ -1,7 +1,8 @@
 use crate::codec::ClipReader;
+use crate::disk::{DiskGalaxy, DiskSystem};
 use crate::field::{Dims, DisplayField, Projector};
-use crate::galaxy::{build_particles, PresetName, SceneSpec};
-use crate::sim::{NBody, Particle, Species};
+use crate::galaxy::{build_system, PresetName, SceneSpec};
+use crate::sim::NBody;
 use crate::vec::Vec2;
 use anyhow::{bail, Context, Result};
 use rand::seq::SliceRandom;
@@ -22,84 +23,9 @@ pub trait FrameSource {
     fn status(&self) -> String;
 }
 
-fn group_index(species: Species) -> usize {
-    match species {
-        Species::StarA | Species::HaloA => 0,
-        Species::StarB | Species::HaloB => 1,
-    }
-}
-
-fn group_center(particles: &[Particle], group: usize) -> Vec2 {
-    let mut mass = 0.0f32;
-    let mut moment = Vec2::ZERO;
-    for p in particles {
-        if group_index(p.species) == group {
-            mass += p.mass;
-            moment += p.pos * p.mass;
-        }
-    }
-    if mass > 0.0 {
-        moment * (1.0 / mass)
-    } else {
-        Vec2::ZERO
-    }
-}
-
-fn rotate(v: Vec2, angle: f32) -> Vec2 {
-    let (s, c) = angle.sin_cos();
-    Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c)
-}
-
-struct KinematicScene {
-    base: Vec<Particle>,
-    current: Vec<Particle>,
-    centers: [Vec2; 2],
-    spins: [f32; 2],
-    orbit_omega: f32,
-    pattern_speed: f32,
-    time: f32,
-}
-
-impl KinematicScene {
-    fn new(spec: &SceneSpec, particles: Vec<Particle>) -> Self {
-        let centers = [group_center(&particles, 0), group_center(&particles, 1)];
-        let orbit_omega = if spec.mass_ratio > 0.0 && spec.separation > 0.0 {
-            let r = Vec2::new(spec.separation, spec.impact);
-            let v = Vec2::new(-spec.v_radial, -spec.v_tangent);
-            (r.x * v.y - r.y * v.x) / (r.x * r.x + r.y * r.y)
-        } else {
-            0.0
-        };
-        Self {
-            current: particles.clone(),
-            base: particles,
-            centers,
-            spins: [spec.spin_a, spec.spin_b],
-            orbit_omega,
-            pattern_speed: spec.pattern_speed,
-            time: 0.0,
-        }
-    }
-
-    fn advance(&mut self, dt: f32) {
-        self.time += dt;
-        let orbit_angle = self.orbit_omega * self.time;
-        let angles = [
-            self.spins[0] * self.pattern_speed * self.time,
-            self.spins[1] * self.pattern_speed * self.time,
-        ];
-        for (base, current) in self.base.iter().zip(self.current.iter_mut()) {
-            let group = group_index(base.species);
-            let local = rotate(base.pos - self.centers[group], angles[group]);
-            let center = rotate(self.centers[group], orbit_angle);
-            current.pos = center + local;
-        }
-    }
-}
-
 enum SceneBackend {
     NBody(NBody),
-    Kinematic(KinematicScene),
+    Disk(DiskSystem),
 }
 
 pub struct LiveScene {
@@ -113,22 +39,36 @@ pub struct LiveScene {
 
 impl LiveScene {
     pub fn new(spec: SceneSpec, dims: Dims) -> Result<Self> {
-        let particles = build_particles(&spec)?;
+        let built = build_system(&spec)?;
         let rotating = spec.preset.is_rotating();
         let title = format!(
             "{} | seed {} | {} particles{}",
             spec.preset.name(),
             spec.seed,
-            particles.len(),
-            if rotating { " | rotating" } else { "" }
+            built.particles.len(),
+            if rotating { " | density-wave" } else { "" }
         );
         let mut projector = Projector::new(dims, Vec2::ZERO, spec.view_half_height);
         let backend = if rotating {
-            let scene = KinematicScene::new(&spec, particles);
-            projector.calibrate(&scene.current);
-            SceneBackend::Kinematic(scene)
+            let galaxies = built
+                .galaxies
+                .into_iter()
+                .flatten()
+                .map(|g| DiskGalaxy {
+                    disk_mass: g.disk_mass,
+                    halo_mass: g.halo_mass,
+                    disk_scale: g.disk_scale,
+                    halo_scale: g.halo_scale,
+                    wave: Some(g.to_wave()),
+                    center: Vec2::ZERO,
+                    velocity: Vec2::ZERO,
+                })
+                .collect();
+            let system = DiskSystem::new(built.particles, galaxies, spec.softening);
+            projector.calibrate(&system.particles);
+            SceneBackend::Disk(system)
         } else {
-            let body = NBody::new(particles, spec.softening, spec.theta);
+            let body = NBody::new(built.particles, spec.softening, spec.theta);
             projector.calibrate(&body.particles);
             SceneBackend::NBody(body)
         };
@@ -150,18 +90,18 @@ impl LiveScene {
             frames_emitted,
             ..
         } = self;
-        let frame = match backend {
+        let particles = match backend {
             SceneBackend::NBody(body) => {
                 body.advance(spec.steps_per_frame, spec.dt);
-                projector.render(&body.particles)
+                &body.particles
             }
-            SceneBackend::Kinematic(scene) => {
-                scene.advance(spec.dt * spec.steps_per_frame as f32);
-                projector.render(&scene.current)
+            SceneBackend::Disk(system) => {
+                system.advance(spec.steps_per_frame, spec.dt);
+                &system.particles
             }
         };
         *frames_emitted += 1;
-        frame
+        projector.render(particles)
     }
 
     pub fn frames_emitted(&self) -> u64 {
@@ -171,7 +111,21 @@ impl LiveScene {
     pub fn particle_count(&self) -> usize {
         match &self.backend {
             SceneBackend::NBody(body) => body.particles.len(),
-            SceneBackend::Kinematic(scene) => scene.current.len(),
+            SceneBackend::Disk(system) => system.particles.len(),
+        }
+    }
+
+    pub fn nbody(&self) -> Option<&NBody> {
+        match &self.backend {
+            SceneBackend::NBody(body) => Some(body),
+            SceneBackend::Disk(_) => None,
+        }
+    }
+
+    pub fn disk(&self) -> Option<&DiskSystem> {
+        match &self.backend {
+            SceneBackend::NBody(_) => None,
+            SceneBackend::Disk(system) => Some(system),
         }
     }
 }
@@ -533,7 +487,7 @@ mod tests {
     }
 
     #[test]
-    fn rotating_preset_moves_without_running_gravity() {
+    fn rotating_preset_uses_density_wave_backend() {
         let mut spec = PresetName::GrandDesign.scene_spec(3);
         spec.stars = 500;
         spec.halos = 700;
@@ -547,7 +501,7 @@ mod tests {
         .unwrap();
         let a = scene.next_frame();
         let b = scene.next_frame();
-        assert!(scene.title.contains("rotating"));
+        assert!(scene.title.contains("density-wave"));
         assert_ne!(a.density, b.density);
         assert!(a.dot_estimate() > DEFAULT_FADE_DOTS);
         assert_eq!(scene.particle_count(), 1200);

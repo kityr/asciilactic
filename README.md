@@ -12,7 +12,8 @@ asciilactic live
 
 ## Features
 
-- 2D self-gravitating N-body simulation: stars plus dark-matter halos, Barnes–Hut gravity, softened forces, and a kick-drift-kick leapfrog integrator.
+- Collision presets use a 2D self-gravitating N-body simulation: stars plus dark-matter halos, Barnes–Hut gravity, softened forces, and a kick-drift-kick leapfrog integrator.
+- Isolated spiral and satellite presets use a density-wave disk model: differentially rotating stars in analytic exponential-disk + dark-halo potentials respond to a rotating spiral/bar potential, and the satellite companion is tidally stripped in a restricted mutual-gravity encounter.
 - Eight seeded presets: four collisions/encounters plus grand-design, regular, barred, and satellite spiral galaxies.
 - Automatic fade-out handling: live scenes rotate out and recordings can end early instead of lingering on an empty starfield.
 - Recording controls for slow motion (`--slow`) and longer, smoother evolution.
@@ -77,12 +78,12 @@ When a live collision scene has mostly left the view, it automatically rotates t
 | `flyby` | Fast, wide encounter pulling out long tidal tails (N-body) |
 | `minor-accretion` | A smaller companion is shredded and swallowed (N-body) |
 | `head-on` | A nearly radial collision that rings and merges (N-body) |
-| `grand-design` | One isolated galaxy with strong, open two-armed spirals |
-| `spiral` | One isolated, gently wound two-armed spiral |
-| `barred-spiral` | One isolated spiral with a bright central bar |
-| `satellite` | A large spiral with a small companion in a wide orbit |
+| `grand-design` | One isolated galaxy in a strong, open two-armed density wave |
+| `spiral` | One isolated galaxy in a gently wound two-armed density wave |
+| `barred-spiral` | One isolated galaxy with a rotating bar and spiral density wave |
+| `satellite` | A large spiral with a small companion in a close orbit; tides strip the companion and raise tails and bridges |
 
-The four rotating presets use the same generated galaxy distributions but advance them as a rigid pattern rotation (with the satellite orbiting its primary) rather than N-body gravity. This keeps grand-design arms and bars crisp indefinitely; the collision presets use full self-gravitating evolution.
+The four density-wave presets integrate stars as collisionless tracers in each galaxy's analytic exponential-disk plus dark-halo potential. A rotating spiral (and, for `barred-spiral`, quadrupole bar) potential maintains a density wave: stars have a realistic nearly flat rotation curve and stream differentially through the arm or bar pattern, while the pattern itself rotates at its own pattern speed instead of winding up as material arms. In `satellite`, both galaxy centres move under their mutual analytic gravity; the companion's stars feel the primary's tidal field and are stripped into tails, while the primary's disk is tidally perturbed as well. The collision presets remain full self-gravitating N-body simulations, which is the better model for strongly interacting and merging systems.
 
 ### Record
 
@@ -99,8 +100,8 @@ asciilactic record --preset barred-spiral --seconds 60 --slow 2 -o barred.glx
 
 Defaults: 30 seconds at 24 fps, `256x144` field, 18,000 star particles and 16,000 dark-matter particles (3× and 2× the live counts), `--slow 1`, and `--stop-dots 12`. Override with `--stars`, `--halo`, `--steps-per-frame`, `--field`, `--fps`, `--slow`, and `--stop-dots`.
 
-- `--slow FACTOR` (1.0–16.0) divides the physics timestep while leaving the output frame rate alone. A larger value means slower motion and finer time resolution; for rotating presets it slows the pattern rotation and satellite orbit. Combine it with a longer `--seconds` to prolong the interesting part of a scene.
-- `--stop-dots N` ends a recording early once the estimated number of visible Braille dots on a 120×40-cell terminal drops below `N`, after at least one second has been recorded. The default `12` stops before the screen is effectively empty and trims dead space from long flybys or out-of-frame scenes. Set it to `0` to always record the full requested length. Rotating presets never fade and are not auto-stopped.
+- `--slow FACTOR` (1.0–16.0) divides the physics timestep while leaving the output frame rate alone. A larger value means slower motion and finer time resolution; for density-wave presets it slows both the stellar orbits and the pattern rotation (and the satellite orbit). Combine it with a longer `--seconds` to prolong the interesting part of a scene.
+- `--stop-dots N` ends a recording early once the estimated number of visible Braille dots on a 120×40-cell terminal drops below `N`, after at least one second has been recorded. The default `12` stops before the screen is effectively empty and trims dead space from long flybys or out-of-frame scenes. Set it to `0` to always record the full requested length. Density-wave presets never fade and are not auto-stopped.
 - When a clip ends early, its header records the actual frame count and duration.
 
 A clip stores the display-density fields, not a terminal recording. Playback can therefore change glyph style, theme, color depth, and terminal size without re-simulating anything.
@@ -186,10 +187,10 @@ Color modes: `auto`, `truecolor`, `256`, `16`, `mono`.
 
 ## Simulation notes
 
-- Particles are 2D and collisionless. Star particles are rendered; dark-matter particles only contribute gravity.
-- The initial disc radius is sampled from a truncated exponential surface-density profile. Spiral arms are generated by a logarithmic perturbation with a configurable arm count, and barred presets add an elongated central density perturbation. Azimuthal velocities come from the enclosed mass of the disc and halo. The models are approximate, not research-grade.
+- Particles are 2D and collisionless. Star particles are rendered. In collision presets, dark-matter particles contribute gravity; in density-wave presets the dark-matter halo is represented by its analytic potential (the generated halo particles are carried as invisible tracers and do not source the potential).
+- The initial disc radius is sampled from a truncated exponential surface-density profile, and azimuthal velocities come from the enclosed mass of the disc and halo. Spiral arms are initialised by a logarithmic density perturbation with a configurable arm count, and barred presets add an elongated central density perturbation. The models are approximate, not research-grade.
 - Collision presets use a Barnes–Hut quadtree with softening and a fixed global timestep. A preset's default step count and rendering pacing determine how fast simulated time advances per wall-clock second.
-- Rotating presets replay their initial distributions as a rigid pattern rotation, with the satellite system's two centres orbiting each other. They are visual pattern scenes rather than N-body evolution, which is why their arms and bars persist for arbitrary recording lengths.
+- Density-wave presets use an analytic disk + halo acceleration (matching the same enclosed-mass profile used to set the initial circular velocities) plus a rotating spiral/bar perturbation whose amplitude is tied to `arm_strength` and `bar_strength`. Stars keep their differential orbits and pass through the pattern; the external pattern is a restricted density-wave approximation rather than a fully self-gravitating wave. The two centres in `satellite` move under their mutual analytic gravity, and the stars of both galaxies are integrated in the combined time-dependent potential, which produces tidal stripping and tails without N-body shot noise. Softening is included in the analytic forces.
 - The fade signal used by auto-stop and live rotation is the mean display-linear density multiplied by a reference Braille dot grid (120×40 cells). Since dithering lights a sub-cell with probability roughly proportional to density, this approximates the number of visible Braille dots without depending on the terminal size or field resolution.
 - The default major merger reaches its first close passage after a few seconds and is visibly merged within roughly 10–20 seconds at 24 fps. `--slow` and a longer `--seconds` stretch that evolution over more output frames; clip length and preset determine how much later evolution is shown.
 - There is no gas hydrodynamics, star formation, three-dimensional projection, or relativistic physics.
@@ -214,4 +215,4 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
-Tests cover the quadtree versus direct forces, leapfrog energy and momentum conservation, orbit stability, all preset initial conditions, rotating scenes, fade-based scene rotation, field projection and tint, the fade estimate, glyph layouts, palettes, and clip round-trips, early finishing, and corruption handling.
+Tests cover the quadtree versus direct forces, leapfrog energy and momentum conservation, orbit stability, all preset initial conditions, density-wave differential rotation, satellite tidal stripping, arm-pattern persistence, fade-based scene rotation, field projection and tint, the fade estimate, glyph layouts, palettes, and clip round-trips, early finishing, and corruption handling.
